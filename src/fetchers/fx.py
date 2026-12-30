@@ -203,9 +203,14 @@ class FXConverter:
             fetch_from = start_date
         else:
             last = existing.index.max()
-            if last.date() >= date.today() - timedelta(days=1):
+            gap = existing.index.min() - pd.Timestamp(start_date)
+            if gap > timedelta(days=7):
+                # Cache starts too late for this request (weekends and holidays aside)
+                fetch_from = start_date
+            elif last.date() >= date.today() - timedelta(days=1):
                 return existing.loc[start_date:end_date]
-            fetch_from = (last - timedelta(days=1)).strftime('%Y-%m-%d')
+            else:
+                fetch_from = (last - timedelta(days=1)).strftime('%Y-%m-%d')
 
         new = self._fetch_yfinance(from_ccy, fetch_from, end_date)
 
