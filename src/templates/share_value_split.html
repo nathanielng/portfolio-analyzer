@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Stock and cash</title>
+<style>
+:root{color-scheme:light dark;--text:#1a1a1a;--muted:#5e5e5e;--bg:#fff;--line:#d5d5d5;--sel:#e8e8e8;--grid:#e7e7e7;--axis:#a0a0a0;
+--stock:#6a4ce2;--cash:#008a17;--vested:#00b894;--price:#257de0;--fx:#f47230;--sold:#f2a600;--tax:#ee7fac}
+@media (prefers-color-scheme:dark){:root{--text:#efefef;--muted:#a8a8a8;--bg:#191919;--line:#474747;--sel:#383838;--grid:#303030;--axis:#6a6a6a;
+--stock:#9887ef;--cash:#0aac23;--vested:#00a888;--price:#338ced;--fx:#e76624;--sold:#d28e05;--tax:#e24d8b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1100px;margin:0 auto;padding:20px 16px 32px}
+h1{font-size:22px;font-weight:500;margin:0 0 12px}
+button{font:inherit;font-size:14px;color:var(--text);background:transparent;border:1px solid var(--line);border-radius:8px;padding:5px 12px;min-height:34px;cursor:pointer}
+button:hover,button[aria-pressed=true]{background:var(--sel)}
+button:disabled{color:var(--muted);cursor:default}
+:focus-visible{outline:2px solid var(--price);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;font-size:14px;color:var(--muted);padding-bottom:10px}
+.row label{display:flex;gap:6px;align-items:center}
+#rate{flex:1;min-width:120px;max-width:260px}
+#rateText{font-weight:500;min-width:44px;color:var(--text)}
+#day{font-size:14px;font-weight:500}
+#legend{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:6px 16px;font-size:13px;color:var(--muted);padding:6px 0 10px;min-height:52px}
+#legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}
+#legend i.net{height:3px;vertical-align:3px;background:var(--text)}
+#legend b{display:block;font-weight:500;font-size:15px;color:var(--text);font-variant-numeric:tabular-nums}
+#chart{width:100%;min-height:400px;touch-action:pan-y;user-select:none;-webkit-user-select:none;cursor:crosshair}
+svg text{font-size:12px;fill:var(--muted)}
+p{font-size:13px;color:var(--muted);margin:10px 0 0}
+</style>
+</head>
+<body>
+<main>
+<h1 id="title"></h1>
+<div class="row"><button id="have" aria-pressed="true">What I have</button><button id="from" aria-pressed="false">Where it came from</button><label><input type="checkbox" id="withCash" checked> Include cash from sales</label></div>
+<div class="row"><label><input type="checkbox" id="withTax" checked> Income tax</label><label for="rate">Average rate</label><input type="range" id="rate" min="0" max="24" step="0.5"><span id="rateText"></span></div>
+<div class="row"><button id="zoomIn" aria-label="Zoom in">+</button><button id="zoomOut" aria-label="Zoom out">−</button><button id="earlier" aria-label="Move earlier">←</button><button id="later" aria-label="Move later">→</button><button id="all">Show all</button><span>Drag a box on the chart to zoom in</span></div>
+<div id="day"></div>
+<div id="legend"></div>
+<div id="chart"></div>
+<p id="note"></p>
+<p>Prices and exchange rates are daily closes from Yahoo Finance. Cash is what each sale brought in at that day's exchange rate.</p>
+</main>
+<script>
+const DATA = /*__DATA__*/null;
+
+const $ = id => document.getElementById(id), box = $('chart');
+const DAY = 864e5, HEIGHT = 400, MIN_SPAN = 10;
+const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const first = Date.parse(DATA.dates[0]);
+const days = DATA.dates.map(d => Math.round((Date.parse(d) - first) / DAY));
+const last = days.length - 1, span = Math.max(1, days[last]);
+const stock = days.map((_, i) => DATA.vested[i] + DATA.price[i] + DATA.fx[i] + DATA.sold[i]);
+const cash = DATA.sold.map(x => -x);
+
+const state = { from: false, start: 0, end: span, yRange: null, at: last, drag: null };
+let plot;
+
+const dateText = (d, year) => {
+  const t = new Date(first + d * DAY);
+  return `${t.getUTCDate()} ${MONTHS[t.getUTCMonth()]}${year ? ' ' + t.getUTCFullYear() : ''}`;
+};
+const symbol = DATA.currency === 'SGD' ? 'S$' : DATA.currency + ' ';
+const money = (x, signed) => {
+  x = Math.round(x);
+  return (x < 0 ? '-' : signed && x ? '+' : '') + symbol + Math.abs(x).toLocaleString('en-US');
+};
+const niceStep = (lo, hi) => {
+  const raw = Math.max(1, hi - lo) / 8, unit = 10 ** Math.floor(Math.log10(raw));
+  return [1, 2, 5, 10].map(k => k * unit).find(step => step >= raw);
+};
+
+function layers() {
+  const includeCash = $('withCash').checked;
+  const list = state.from
+    ? [['Vested', DATA.vested, 'vested'], ['Share price', DATA.price, 'price'], ['Exchange rate', DATA.fx, 'fx']]
+    : [['Stock', stock, 'stock']];
+  if (state.from && !includeCash) list.push(['Converted to cash', DATA.sold, 'sold']);
+  if (!state.from && includeCash) list.push(['Cash from sales', cash, 'cash']);
+  if ($('withTax').checked) {
+    const rate = $('rate').value / 100;
+    list.unshift(['Income tax at vesting', DATA.vested.map(x => -x * rate), 'tax']);
+  }
+  return list;
+}
+
+function xTicks(pixels) {
+  const perTick = (state.end - state.start) * 70 / pixels, ticks = [];
+  if (perTick <= 10) {
+    const step = Math.max(1, Math.ceil(perTick));
+    for (let d = Math.ceil(state.start); d <= state.end; d += step) ticks.push([d, dateText(d)]);
+    return ticks;
+  }
+  const step = perTick > 92 ? 12 : perTick > 31 ? 3 : 1;
+  const endYear = new Date(first + span * DAY).getUTCFullYear();
+  for (let y = new Date(first).getUTCFullYear(); y <= endYear; y++)
+    for (let m = 0; m < 12; m += step) ticks.push([(Date.UTC(y, m, 1) - first) / DAY, m ? MONTHS[m] : y]);
+  return ticks;
+}
+
+function draw() {
+  $('rate').disabled = !$('withTax').checked;
+  $('rateText').textContent = (+$('rate').value).toFixed(1) + '%';
+  const width = Math.max(320, box.clientWidth), L = 48, R = width - 8, T = 10, B = HEIGHT - 26;
+  const list = layers(), net = days.map((_, i) => list.reduce((sum, l) => sum + l[1][i], 0));
+
+  // Stack positive values up from zero, and negative values down from it
+  const low = days.map(() => 0), high = days.map(() => 0);
+  const bands = list.map(l => l[1].map((v, i) => {
+    const side = v >= 0 ? high : low, from = side[i];
+    side[i] += v;
+    return [from, side[i]];
+  }));
+
+  const i0 = days.findIndex(d => d >= state.start), i1 = days.findLastIndex(d => d <= state.end);
+  const shown = [];
+  for (let i = Math.max(0, i0 - 1); i <= Math.min(last, i1 + 1); i++) shown.push(i);
+
+  let [y0, y1] = state.yRange || [Math.min(...shown.map(i => low[i])), Math.max(...shown.map(i => high[i]))];
+  const step = niceStep(y0, y1);
+  if (!state.yRange) { y0 = Math.floor(y0 / step) * step; y1 = Math.max(y0 + step, Math.ceil(y1 / step) * step); }
+  const X = d => L + (d - state.start) / (state.end - state.start) * (R - L);
+  const Y = v => B - (v - y0) / (y1 - y0) * (B - T);
+  const at = (i, v) => X(days[i]).toFixed(1) + ',' + Y(v).toFixed(1);
+
+  let svg = `<defs><clipPath id="clip"><rect x="${L}" y="${T}" width="${R - L}" height="${B - T}"/></clipPath></defs>`;
+  for (let v = Math.ceil(y0 / step) * step; v <= y1 + step / 1e6; v += step) {
+    const label = Math.abs(v) < step / 1e6 ? 0 : +(v / 1e3).toFixed(2) + 'k';
+    svg += `<line x1="${L}" x2="${R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--grid)"/><text x="${L - 6}" y="${Y(v) + 4}" text-anchor="end">${label}</text>`;
+  }
+  svg += '<g clip-path="url(#clip)">';
+  bands.forEach((band, k) => {
+    const top = shown.map(i => at(i, band[i][1])), bottom = shown.map(i => at(i, band[i][0])).reverse();
+    svg += `<polygon fill="var(--${list[k][2]})" fill-opacity=".8" points="${top.concat(bottom).join(' ')}"/>`;
+  });
+  if (y0 < 0 && y1 > 0) svg += `<line x1="${L}" x2="${R}" y1="${Y(0)}" y2="${Y(0)}" stroke="var(--axis)"/>`;
+  const line = shown.map(i => at(i, net[i])).join(' ');
+  svg += `<polyline fill="none" stroke="var(--bg)" stroke-width="5" stroke-linejoin="round" points="${line}"/><polyline fill="none" stroke="var(--text)" stroke-width="2.25" stroke-linejoin="round" points="${line}"/>`;
+
+  const now = state.at = Math.min(i1, Math.max(i0, state.at));
+  svg += `<line x1="${X(days[now])}" x2="${X(days[now])}" y1="${T}" y2="${B}" stroke="var(--axis)" stroke-dasharray="3 3"/><circle cx="${X(days[now])}" cy="${Y(net[now])}" r="4.5" fill="var(--text)" stroke="var(--bg)" stroke-width="2"/>`;
+  const g = state.drag;
+  if (g) svg += `<rect x="${Math.min(g.x0, g.x1)}" y="${g.box ? Math.min(g.y0, g.y1) : T}" width="${Math.abs(g.x1 - g.x0)}" height="${g.box ? Math.abs(g.y1 - g.y0) : B - T}" fill="var(--text)" fill-opacity=".12" stroke="var(--text)" stroke-opacity=".5"/>`;
+  svg += '</g>';
+  xTicks(R - L).forEach(([d, text]) => {
+    if (X(d) > L + 12 && X(d) < R - 16) svg += `<text x="${X(d)}" y="${B + 18}" text-anchor="middle">${text}</text>`;
+  });
+
+  const total = ($('withCash').checked ? 'Stock + cash' : 'Stock only') + ($('withTax').checked ? ', after tax' : '');
+  const entries = list.map(l => [l[0], money(l[1][now], state.from || l[1][now] < 0), `style="background:var(--${l[2]})"`]);
+  if ($('withTax').checked) entries.push(entries.shift());
+  entries.push([total, money(net[now]), 'class="net"']);
+  $('legend').innerHTML = entries.map(([name, value, look]) => `<span><i ${look}></i>${name}<b>${value}</b></span>`).join('');
+  $('day').textContent = dateText(days[now], true);
+  box.innerHTML = `<svg width="${width}" height="${HEIGHT}" viewBox="0 0 ${width} ${HEIGHT}" role="img" style="display:block">${svg}</svg>`;
+  box.firstChild.setAttribute('aria-label', `Stacked areas. On ${dateText(days[now], true)}: ${entries.map(e => e[0] + ' ' + e[1]).join(', ')}.`);
+  plot = { L, R, T, B, y0, y1 };
+  $('all').disabled = state.start === 0 && state.end === span && !state.yRange;
+  note();
+}
+
+function note() {
+  const proceeds = stock[last] - DATA.sellingCost;
+  $('note').textContent = `If I sold everything at the ${dateText(days[last], true)} close: ${money(proceeds)} more in cash`
+    + (DATA.sellingCost ? `, after about ${money(DATA.sellingCost)} in selling costs` : '')
+    + (cash[last] ? `. With the ${money(cash[last])} from earlier sales, that makes ${money(proceeds + cash[last])}.` : '.')
+    + ($('withTax').checked ? ` Income tax of ${money(DATA.vested[last] * $('rate').value / 100)} was already due as the shares vested, so selling doesn't add to it.` : '');
+}
+
+function view(from, to) {
+  const wide = Math.min(span, Math.max(Math.min(MIN_SPAN, span), to - from));
+  state.start = Math.max(0, Math.min(span - wide, (from + to - wide) / 2));
+  state.end = state.start + wide;
+  state.yRange = null;
+  state.at = last;
+  draw();
+}
+const zoom = by => { const mid = (state.start + state.end) / 2, half = (state.end - state.start) * by / 2; view(mid - half, mid + half); };
+const move = by => { const k = (state.end - state.start) * by, d = Math.max(-state.start, Math.min(span - state.end, k)); view(state.start + d, state.end + d); };
+const point = e => {
+  const r = box.getBoundingClientRect();
+  return [Math.min(plot.R, Math.max(plot.L, e.clientX - r.left)), Math.min(plot.B, Math.max(plot.T, e.clientY - r.top))];
+};
+const dayAt = x => state.start + (x - plot.L) / (plot.R - plot.L) * (state.end - state.start);
+const valueAt = y => plot.y0 + (plot.B - y) / (plot.B - plot.T) * (plot.y1 - plot.y0);
+
+box.onpointerdown = e => {
+  const [x, y] = point(e);
+  state.drag = { x0: x, y0: y, x1: x, y1: y };
+  box.setPointerCapture(e.pointerId);
+};
+box.onpointermove = e => {
+  const [x, y] = point(e), g = state.drag, d = dayAt(x);
+  if (g) { g.x1 = x; g.y1 = y; g.box = Math.abs(y - g.y0) > 30; }
+  state.at = days.reduce((best, v, i) => Math.abs(v - d) < Math.abs(days[best] - d) ? i : best, 0);
+  draw();
+};
+box.onpointerup = () => {
+  const g = state.drag;
+  state.drag = null;
+  if (!g || Math.abs(g.x1 - g.x0) <= 12) return draw();
+  const yRange = g.box ? [valueAt(Math.max(g.y0, g.y1)), valueAt(Math.min(g.y0, g.y1))] : null;
+  view(dayAt(Math.min(g.x0, g.x1)), dayAt(Math.max(g.x0, g.x1)));
+  if (yRange) { state.yRange = yRange; draw(); }
+};
+box.onpointercancel = () => { state.drag = null; draw(); };
+box.ondblclick = $('all').onclick = () => view(0, span);
+$('zoomIn').onclick = () => zoom(.5);
+$('zoomOut').onclick = () => zoom(2);
+$('earlier').onclick = () => move(-1 / 3);
+$('later').onclick = () => move(1 / 3);
+$('withTax').onchange = $('withCash').onchange = () => { state.yRange = null; draw(); };
+$('rate').oninput = draw;
+[['have', false], ['from', true]].forEach(([id, from]) => $(id).onclick = () => {
+  state.from = from;
+  state.yRange = null;
+  $('have').setAttribute('aria-pressed', !from);
+  $('from').setAttribute('aria-pressed', from);
+  draw();
+});
+addEventListener('resize', draw);
+
+document.title = `${DATA.name}: stock and cash`;
+$('title').textContent = `${DATA.name}: stock and cash, ${dateText(0, true)} to ${dateText(days[last], true)}`;
+$('rate').value = DATA.taxPercent;
+$('withTax').checked = DATA.taxPercent > 0;
+draw();
+</script>
+</body>
+</html>
