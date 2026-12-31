@@ -136,3 +136,14 @@ def test_fx_cache_roundtrip(tmp_fx):
 def test_fx_cache_missing_returns_empty(tmp_fx):
     result = tmp_fx._read_cache('XXX')
     assert result.empty
+
+
+def test_fx_cache_is_backfilled_for_an_earlier_start(tmp_fx, monkeypatch):
+    recent = pd.Series(1.35, index=pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=5))
+    tmp_fx._write_cache('USD', recent)
+    older = pd.Series(1.30, index=pd.bdate_range('2024-01-02', periods=5))
+    asked = []
+    monkeypatch.setattr(tmp_fx, '_fetch_yfinance', lambda ccy, s, e: asked.append(s) or older)
+    out = tmp_fx.fetch_fx_series('USD', '2024-01-02')
+    assert asked == ['2024-01-02']
+    assert len(out) == 10

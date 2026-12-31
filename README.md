@@ -285,6 +285,34 @@ The watchlist system uses a clean separation of concerns:
 
 This keeps data and UI decoupled: regenerate data by re-running the script, and the dashboard automatically uses the latest results on reload.
 
+## Share Value Split
+
+One interactive page for a single shareholding, such as company shares that vest over time. It shows stock and
+cash in your base currency, split into vests, share price, exchange rate, sales and income tax.
+
+```bash
+cp examples/share_lots.json data/share_lots.json   # then put your own figures in it
+python scripts/share_value_split.py
+open output/share-value-split.html
+```
+
+- **Your figures stay local:** git ignores both `data/share_lots.json` and the finished page. The page contains
+  your figures too, so share it with care.
+- **No server needed:** the script puts the data into `src/templates/share_value_split.html`, so the result is one
+  file that works offline. Run the script again after editing the JSON.
+
+| Field | Meaning |
+|---|---|
+| `symbol`, `currency` | Yahoo Finance ticker and its listing currency |
+| `name` | Title on the page |
+| `income_tax_percent` | Average rate on vests (optional, adjustable on the page) |
+| `selling_cost` | Cost of selling everything, in the base currency (optional) |
+| `vests` | `date`, `shares`, and `value`: the total in the listing currency (defaults to that day's close) |
+| `sales` | `date`, `shares`, and `price` per share in the listing currency |
+
+Enter share counts and sale prices as adjusted for later stock splits. Prices are also adjusted for dividends, so
+the split is most accurate for shares that pay little or none.
+
 ## License
 
 MIT License

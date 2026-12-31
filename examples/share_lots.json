@@ -1,0 +1,15 @@
+{
+  "symbol": "BRK-B",
+  "name": "Example shares",
+  "currency": "USD",
+  "income_tax_percent": 10,
+  "selling_cost": 20,
+  "vests": [
+    {"date": "2024-01-15", "shares": 10, "value": 3600},
+    {"date": "2024-07-15", "shares": 10},
+    {"date": "2025-01-15", "shares": 10}
+  ],
+  "sales": [
+    {"date": "2025-03-03", "shares": 5, "price": 500}
+  ]
+}
