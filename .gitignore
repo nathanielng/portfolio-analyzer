@@ -32,6 +32,9 @@ data/archive/
 .DS_Store
 Thumbs.db
 
+# AWS cost reports (show account details, never commit)
+spend-*.html
+
 # Jupyter
 .ipynb_checkpoints/
 
